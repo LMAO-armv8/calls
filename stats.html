@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Call analytics</title>
+<script>
+  const APP = "https://script.google.com/macros/s/AKfycbwDt_1uvmzyiJH3UhMloe2NKLSoa2eZifugvg6WFTvJy2x8umkQYu-bsF1nQ9ZLSXDu/exec";
+  addEventListener("hashchange", () => location.reload());
+  window.google = { script: { get run() {
+    let done, failed;
+    const call = (action) => (key, ...args) => {
+      fetch(APP, { method: "POST", body: JSON.stringify({ key, action, args }) })
+        .then((res) => res.json(), () => { throw new Error("no connection to the app"); })
+        .then((data) => { if (data.error) throw new Error(data.error); return data.result; })
+        .then(done, failed);
+    };
+    const run = { withSuccessHandler: (f) => ((done = f), run), withFailureHandler: (f) => ((failed = f), run) };
+    for (const action of ["getLeads", "saveCall", "getStats"]) run[action] = call(action);
+    return run;
+  } } };
+</script>
+<base target="_top">
+<style>
+  :root { color-scheme:light dark; --bg:#f4f5f2; --card:#fff; --ink:#1c211d; --soft:#5b655d; --line:#d9ddd6; --main:#146c43; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141714; --card:#1e231f; --ink:#edf1ec; --soft:#a5b0a7; --line:#363e38; --main:#6fcf9b; } }
+  * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; text-size-adjust:100%; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif; }
+  main { max-width:760px; margin:auto; padding:16px max(12px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+  h1 { font-size:22px; margin:0 0 12px; } h2 { font-size:18px; margin:28px 0 8px; }
+  p { margin:0; } .soft { color:var(--soft); font-size:14px; }
+  dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); gap:8px; margin:0; }
+  dl div { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column-reverse; justify-content:flex-end; }
+  dt { font-size:13px; color:var(--soft); } dd { margin:0; font-size:26px; font-weight:600; line-height:1.2; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:12px; border-spacing:0; font-size:14px; }
+  th, td { padding:9px 6px; text-align:right; border-top:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  thead th { border-top:0; color:var(--soft); font-weight:400; font-size:12px; vertical-align:bottom; }
+  th:first-child, td:first-child { text-align:left; padding-left:12px; overflow-wrap:anywhere; } th:last-child, td:last-child { padding-right:12px; }
+  tbody th { font-weight:600; } .area th { font-weight:400; padding-left:26px !important; }
+  .days th:first-child { white-space:nowrap; } .days :is(th,td):nth-child(2) { width:60%; text-align:left; }
+  .bar { display:flex; align-items:center; gap:8px; } .bar i { display:block; height:14px; background:var(--main); border-radius:0 4px 4px 0; flex:none; }
+  .days tbody tr:hover { background:var(--bg); }
+  .error { color:#b3261e; } @media (prefers-color-scheme: dark) { .error { color:#ffb4ab; } }
+</style>
+</head>
+<body>
+<main id="main" aria-live="polite"><p>Loading…</p></main>
+<script>
+  const KEY = location.hash.slice(1);
+  const $ = (id) => document.getElementById(id);
+  function el(tag, props = {}, ...kids) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...kids);
+    return node;
+  }
+  const date = (day) => new Date(day + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  const tile = (label, value) => el("div", {}, el("dt", { textContent: label }), el("dd", { textContent: value.toLocaleString("en-IN") }));
+  const row = (cells, className = "") => el("tr", { className }, el("th", { scope: "row" }, cells[0]), ...cells.slice(1).map((c) => el("td", {}, c)));
+  const table = (heads, rows, className = "") => el("table", { className }, el("thead", {}, el("tr", {}, ...heads.map((h) => el("th", { scope: "col", textContent: h })))), el("tbody", {}, ...rows));
+  const upper = (text) => text[0].toUpperCase() + text.slice(1);
+  const place = (p, className) => row([p.name, p.found, p.waiting, p.called, p.interested].map(String), className);
+
+  google.script.run.withSuccessHandler(({ today, totals, results, agents, places, days }) => {
+    const most = Math.max(1, ...days.map((d) => d.calls));
+    $("main").replaceChildren(
+      el("h1", { textContent: "Call analytics" }),
+      el("dl", {}, tile("Leads found", totals.found), tile("Left to call", totals.waiting), tile("Calls today", totals.callsToday), tile("All calls", totals.calls), tile("Interested", totals.interested)),
+      el("h2", { textContent: "By agent" }),
+      agents.length ? table(["Agent", "Calls today", "All calls", "Businesses", "Interested"], agents.map((a) => row([a.name, a.today, a.calls, a.businesses, a.interested].map(String))))
+        : el("p", { className: "soft", textContent: "No agents yet. Add their names to the AGENTS variable in GitHub, then run the bot." }),
+      el("h2", { textContent: "By location" }),
+      table(["Location", "Found", "Left", "Called", "Interested"], places.flatMap((p) => [place(p), ...(p.areas.length > 1 ? p.areas.map((a) => place(a, "area")) : [])])),
+      el("h2", { textContent: "Results so far" }),
+      el("dl", {}, ...results.map((r) => tile(upper(r.status), r.count))),
+      el("h2", { textContent: "Last 14 days" }),
+      table(["Day", "Calls", "Interested"], days.map((d) => {
+        const bar = el("i");
+        bar.style.width = (d.calls / most) * 80 + "%";
+        return row([d.day === today ? "Today" : date(d.day), el("div", { className: "bar" }, bar, String(d.calls)), String(d.interested)]);
+      }), "days"));
+  }).withFailureHandler((err) => $("main").replaceChildren(el("p", { className: "error", textContent: "Could not load the numbers: " + err.message }))).getStats(KEY);
+</script>
+</body>
+</html>
