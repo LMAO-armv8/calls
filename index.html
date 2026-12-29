@@ -102,7 +102,8 @@
     return node;
   }
   const points = (text) => el("ul", {}, ...text.split("|").map((p) => p.trim()).filter(Boolean).map((p) => el("li", { textContent: p })));
-  const inTab = (i) => leads.filter((l) => inPlace(l, current) && TABS[i][1].includes(l.status || "new"));
+  const mine = () => leads.filter((l) => !agent || !l.owner || l.owner === agent);
+  const inTab = (i) => mine().filter((l) => inPlace(l, current) && TABS[i][1].includes(l.status || "new"));
   const server = (ok, fail) => google.script.run.withSuccessHandler(ok).withFailureHandler(fail);
 
   function card(lead) {
@@ -170,21 +171,21 @@
   // Every region this agent covers, followed by its areas when it has more than one.
   function findPlaces() {
     const only = agents.find((a) => a.name === agent)?.regions ?? [];
-    const names = [...new Set(leads.map((l) => l.region))].filter((r) => !only.length || only.some((o) => o.toLowerCase() === r.toLowerCase()));
+    const names = [...new Set(mine().map((l) => l.region))].filter((r) => !only.length || only.some((o) => o.toLowerCase() === r.toLowerCase()));
     places = names.flatMap((region) => {
-      const areas = [...new Set(leads.filter((l) => l.region === region).map(areaOf))].sort();
+      const areas = [...new Set(mine().filter((l) => l.region === region).map(areaOf))].sort();
       return [{ region, label: areas.length > 1 ? "All of " + region : region }, ...(areas.length > 1 ? areas.map((area) => ({ region, area, label: area })) : [])];
     });
   }
 
   function fillPlaces(select, counts) {
     const options = places.map((p, i) => {
-      const left = leads.filter((l) => l.status === "new" && inPlace(l, p)).length;
+      const left = mine().filter((l) => l.status === "new" && inPlace(l, p)).length;
       return el("option", { value: i, textContent: p.label + (counts ? " (" + left + " to call)" : "") });
     });
     const groups = [...new Set(places.map((p) => p.region))].map((region) => {
-      const mine = options.filter((_, i) => places[i].region === region);
-      return mine.length > 1 ? el("optgroup", { label: region }, ...mine) : mine[0];
+      const some = options.filter((_, i) => places[i].region === region);
+      return some.length > 1 ? el("optgroup", { label: region }, ...some) : some[0];
     });
     select.replaceChildren(...groups);
   }
