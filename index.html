@@ -18,7 +18,7 @@
         .then(done, failed);
     };
     const run = { withSuccessHandler: (f) => ((done = f), run), withFailureHandler: (f) => ((failed = f), run) };
-    for (const action of ["getLeads", "saveCall", "getStats"]) run[action] = call(action);
+    for (const action of ["getLeads", "holdLead", "saveCall", "getStats"]) run[action] = call(action);
     return run;
   } } };
 </script>
@@ -93,8 +93,12 @@
   const TABS = [["To call", ["new"]], ["Call back", ["no answer", "call back"]], ["Interested", ["interested"]], ["Done", ["not interested", "wrong number"]]];
   const RESULTS = [["interested", "Interested"], ["not interested", "Not interested"], ["no answer", "No answer"], ["call back", "Call back later"], ["wrong number", "Wrong number"]];
   const PAGE = 15;
-  let leads = [], agents = [], agent = "", places = [], current = {}, tips = false, tab = 0, shown = PAGE, open = null;
+  let leads = [], agents = [], agent = "", places = [], current = {}, tips = false, tab = 0, shown = PAGE, open = null, held = null, asking = false;
   const $ = (id) => document.getElementById(id);
+  let device = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  try {
+    device = sessionStorage.device ||= device;
+  } catch {} // Storage can be blocked. Then a reload counts as a new phone.
 
   function el(tag, props = {}, ...kids) {
     const node = Object.assign(document.createElement(tag), props);
@@ -102,8 +106,7 @@
     return node;
   }
   const points = (text) => el("ul", {}, ...text.split("|").map((p) => p.trim()).filter(Boolean).map((p) => el("li", { textContent: p })));
-  const mine = () => leads.filter((l) => !agent || !l.owner || l.owner === agent);
-  const inTab = (i) => mine().filter((l) => inPlace(l, current) && TABS[i][1].includes(l.status || "new"));
+  const inTab = (i) => leads.filter((l) => !l.taken && inPlace(l, current) && TABS[i][1].includes(l.status || "new"));
   const server = (ok, fail) => google.script.run.withSuccessHandler(ok).withFailureHandler(fail);
 
   function card(lead) {
@@ -118,11 +121,12 @@
       const after = inTab(tab);
       const next = after[after.indexOf(lead) + 1] || after.find((l) => l !== lead);
       server(() => {
-        Object.assign(lead, { status, notes: notes.value, draft: undefined });
+        Object.assign(lead, { status, notes: notes.value, draft: undefined, agent: status === "new" ? "" : agent });
         const wasOpen = open === lead.id;
         if (wasOpen) open = next ? next.id : null;
         render();
         if (wasOpen) reveal();
+        hold();
       }, (err) => {
         buttons.forEach((b) => (b.disabled = false));
         error.textContent = "Not saved: " + err.message + ". Try again.";
@@ -131,13 +135,13 @@
     for (const [status, label] of RESULTS) buttons.push(el("button", { type: "button", textContent: label, onclick: () => save(status) }));
     if (lead.status !== "new") buttons.push(el("button", { type: "button", textContent: "Back to To call", onclick: () => save("new") }));
     const isOpen = lead.id === open;
-    const head = el("button", { type: "button", className: "head", onclick: () => { open = isOpen ? null : lead.id; render(); reveal(); } },
-      lead.name, el("span", { textContent: [lead.type, lead.place, lead.status !== "new" && lead.status].filter(Boolean).join(" · ") }));
+    const head = el("button", { type: "button", className: "head", onclick: () => { open = isOpen ? null : lead.id; held = null; render(); reveal(); hold(); } },
+      lead.name, el("span", { textContent: [lead.type, lead.place, lead.status !== "new" && lead.status, lead.status !== "new" && lead.agent].filter(Boolean).join(" · ") }));
     head.setAttribute("aria-expanded", String(isOpen));
     const node = el("article", { id: "a-" + lead.id }, el("h2", {}, head));
     if (!isOpen) return node;
     const about = el("div", {},
-      el("a", { className: "call", href: "tel:" + phone, textContent: "Call " + lead.phone }),
+      held === lead.id ? el("a", { className: "call", href: "tel:" + phone, textContent: "Call " + lead.phone }) : el("p", { className: "soft", textContent: "Checking that nobody else is calling them…" }),
       el("h3", { textContent: "Ask" }), points(lead.ask),
       el("h3", { textContent: "Mention" }), points(lead.mention));
     if (lead.background) about.append(el("details", {}, el("summary", { textContent: "Background, not to read out" }), el("p", { className: "soft", textContent: lead.background })));
@@ -153,9 +157,36 @@
     if (node) node.scrollIntoView({ block: "start" });
   }
 
+  // Take the open business before showing its number. If someone else has it or already called, move to the next one.
+  function hold() {
+    if (!open || asking || held === open) return;
+    const id = open;
+    const before = inTab(tab);
+    const inView = (l) => inTab(tab).includes(l);
+    asking = true;
+    server((now) => {
+      asking = false;
+      const called = new Map(now.called.map((c) => [c.id, c]));
+      for (const lead of leads) Object.assign(lead, { status: "new", agent: "" }, called.get(lead.id), { taken: now.taken.includes(lead.id) });
+      if (open !== id) return render(), hold();
+      const at = before.findIndex((l) => l.id === id);
+      if (now.held && before[at] && inView(before[at])) held = id;
+      else open = (before.slice(at + 1).find(inView) || inTab(tab)[0])?.id ?? null;
+      render();
+      if (open !== id) reveal(), hold();
+    }, () => {
+      // No connection: let them call anyway, a repeat call is better than a stuck list.
+      asking = false;
+      if (open !== id) return hold();
+      held = id;
+      render();
+    }).holdLead(KEY, id, device);
+  }
+
   function render() {
+    const typing = document.activeElement?.id;
     $("tabs").replaceChildren(...TABS.map(([name], i) => {
-      const button = el("button", { type: "button", onclick: () => { tab = i; shown = PAGE; open = inTab(i)[0]?.id; render(); scrollTo(0, 0); } }, el("b", { textContent: inTab(i).length }), name);
+      const button = el("button", { type: "button", onclick: () => { tab = i; shown = PAGE; open = inTab(i)[0]?.id; held = null; render(); scrollTo(0, 0); hold(); } }, el("b", { textContent: inTab(i).length }), name);
       button.setAttribute("aria-pressed", String(i === tab));
       return button;
     }));
@@ -163,6 +194,7 @@
     $("list").replaceChildren(...rows.slice(0, shown).map(card));
     if (!rows.length) $("list").append(el("p", { textContent: tab ? "Nothing here yet." : "All done. New businesses arrive every morning." }));
     if (rows.length > shown) $("list").append(el("button", { type: "button", className: "more", textContent: "Show more", onclick: () => { shown += PAGE; render(); } }));
+    if (typing?.startsWith("n-")) $(typing)?.focus();
   }
 
   const areaOf = (lead) => lead.place.split(",")[0].trim();
@@ -171,16 +203,16 @@
   // Every region this agent covers, followed by its areas when it has more than one.
   function findPlaces() {
     const only = agents.find((a) => a.name === agent)?.regions ?? [];
-    const names = [...new Set(mine().map((l) => l.region))].filter((r) => !only.length || only.some((o) => o.toLowerCase() === r.toLowerCase()));
+    const names = [...new Set(leads.map((l) => l.region))].filter((r) => !only.length || only.some((o) => o.toLowerCase() === r.toLowerCase()));
     places = names.flatMap((region) => {
-      const areas = [...new Set(mine().filter((l) => l.region === region).map(areaOf))].sort();
+      const areas = [...new Set(leads.filter((l) => l.region === region).map(areaOf))].sort();
       return [{ region, label: areas.length > 1 ? "All of " + region : region }, ...(areas.length > 1 ? areas.map((area) => ({ region, area, label: area })) : [])];
     });
   }
 
   function fillPlaces(select, counts) {
     const options = places.map((p, i) => {
-      const left = mine().filter((l) => l.status === "new" && inPlace(l, p)).length;
+      const left = leads.filter((l) => !l.taken && l.status === "new" && inPlace(l, p)).length;
       return el("option", { value: i, textContent: p.label + (counts ? " (" + left + " to call)" : "") });
     });
     const groups = [...new Set(places.map((p) => p.region))].map((region) => {
@@ -219,12 +251,14 @@
     tab = 0;
     shown = PAGE;
     open = inTab(0)[0]?.id;
+    held = null;
     $("region").value = places.indexOf(place);
     $("start").hidden = true;
     $("top").hidden = false;
     $("tips").hidden = !tips;
     render();
     scrollTo(0, 0);
+    hold();
   }
 
   $("agent").onchange = () => { agent = $("agent").value; chooseWhere(); };

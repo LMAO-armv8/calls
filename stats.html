@@ -18,7 +18,7 @@
         .then(done, failed);
     };
     const run = { withSuccessHandler: (f) => ((done = f), run), withFailureHandler: (f) => ((failed = f), run) };
-    for (const action of ["getLeads", "saveCall", "getStats"]) run[action] = call(action);
+    for (const action of ["getLeads", "holdLead", "saveCall", "getStats"]) run[action] = call(action);
     return run;
   } } };
 </script>
